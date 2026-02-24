@@ -36,6 +36,8 @@ export interface TextStyle {
   underline?: boolean
   doubleStrike?: boolean
   reverse?: boolean
+  /** Alias for reverse: white text on black background */
+  reverseColor?: boolean
   strikethrough?: boolean // Add strikethrough line above text (manual dash line)
   wrap?: boolean // Auto wrap long text
   maxWidth?: number // Max width in characters before wrapping
@@ -207,25 +209,20 @@ export interface SpacerNode {
 export type PrintAlignment = 'left' | 'center' | 'right'
 export type PrintFont = 'A' | 'B'
 /**
- * Print size - controls character size (uniform width x height multiplier)
+ * Print size - controls character size (uniform or width x height multiplier)
  *
- * Maps directly to ESC/POS GS ! command (1x1 to 8x8)
+ * Maps to ESC/POS GS ! command (1x1 to 8x8)
  *
- * Supported values:
- * - 1: 1x1 (smallest size)
- * - 2: 2x2
- * - 3: 3x3
- * - 4: 4x4
- * - 5: 5x5
- * - 6: 6x6
- * - 7: 7x7
- * - 8: 8x8 (largest size supported by ESC/POS)
+ * - Number (1-8): uniform scaling, e.g. 2 = 2x2
+ * - Tuple [width, height]: asymmetric scaling, e.g. [1, 2] = 1x width, 2x height
  *
- * Note: Size changes both width and height uniformly.
- * If size is not specified, printer uses default (typically 1x1).
- * For asymmetric scaling, use raw ESC/POS commands via RawNode.
+ * Examples:
+ * - size: 2        → 2x2 (double width and height)
+ * - size: [1, 2]   → 1x2 (normal width, double height)
+ * - size: [2, 1]   → 2x1 (double width, normal height)
+ * - size: "1,2" or "1x2" → parsed as [1, 2] (useful when API sends string)
  */
-export type PrintSize = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8
+export type PrintSize = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | [number, number] | string
 
 /**
  * Compilation Context

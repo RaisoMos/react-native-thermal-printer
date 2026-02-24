@@ -13,7 +13,7 @@ import {
   wrapText,
 } from '../../shared'
 import {concatBytes} from '../common'
-import type {CompileContext, Node, TableCell} from '../types'
+import type {CompileContext, Node, TableCell, PrintSize} from '../types'
 import {
   align,
   barcode,
@@ -75,6 +75,37 @@ function normalizeCell(cell: TableCell): {text: string; strikethrough?: string; 
   return cell
 }
 
+/** Parse size (number or [width, height] or "width,height" string) to [width, height] clamped 1-8, or null if not set */
+function getSizeWh(size: PrintSize | undefined): [number, number] | null {
+  if (size == null) return null
+  if (Array.isArray(size)) {
+    const w = Number(size[0])
+    const h = Number(size[1])
+    if (Number.isNaN(w) || Number.isNaN(h)) return null
+    const wc = Math.max(1, Math.min(8, w))
+    const hc = Math.max(1, Math.min(8, h))
+    return [wc, hc]
+  }
+  if (typeof size === 'string') {
+    const parts = size.split(/[,xX]/).map((s) => Number(s.trim()))
+    if (parts.length >= 2 && !Number.isNaN(parts[0]) && !Number.isNaN(parts[1])) {
+      const wc = Math.max(1, Math.min(8, parts[0]))
+      const hc = Math.max(1, Math.min(8, parts[1]))
+      return [wc, hc]
+    }
+  }
+  const n = Number(size)
+  if (Number.isNaN(n)) return null
+  const nc = Math.max(1, Math.min(8, n))
+  return [nc, nc]
+}
+
+/** True if size is unset or 1x1 (no need to send setCharSize or reset) */
+function isNormalSize(size: PrintSize | undefined): boolean {
+  const wh = getSizeWh(size)
+  return wh == null || (wh[0] === 1 && wh[1] === 1)
+}
+
 /**
  * Compile document nodes to ESC/POS byte commands
  * @param nodes Array of document nodes to compile
@@ -82,7 +113,7 @@ function normalizeCell(cell: TableCell): {text: string; strikethrough?: string; 
  * @returns Raw ESC/POS command bytes ready for printing
  */
 export function compileDocument(nodes: Node[], options: PrinterOptions = {}): Uint8Array {
-  console.log('[JS] Compiler.compileDocument - START')
+  console.log('[JS] Compiler.compileDocument - START [SIZE-ARRAY-PATCH v1]')
   console.log('[JS] Compiler.compileDocument - PARAMS:', {nodes: nodes.length, options})
 
   // Create context with defaults
@@ -191,13 +222,15 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
         if (n.style?.bold) chunks.push(bold(true))
         if (n.style?.underline) chunks.push(underline(true))
         if (n.style?.doubleStrike) chunks.push(doubleStrike(true))
-        if (n.style?.reverse) chunks.push(reverse(true))
+        if (n.style?.reverse || n.style?.reverseColor) chunks.push(reverse(true))
 
-        // Apply text size (maps directly to ESC/POS size 1-8)
-        if (n.style?.size) {
-          // size is already 1-8, just clamp for safety
-          const size = Math.max(1, Math.min(8, n.style.size))
-          chunks.push(setCharSize(size, size)) // 1→1x1, 2→2x2, 3→3x3, ..., 8→8x8
+        // Apply text size (number = uniform, [width, height] = e.g. 1x2)
+        const sizeWh = getSizeWh(n.style?.size)
+        if (sizeWh) {
+          chunks.push(setCharSize(sizeWh[0], sizeWh[1]))
+          if (__DEV__ && (sizeWh[0] !== 1 || sizeWh[1] !== 1)) {
+            console.log('[JS] Compiler: text size', sizeWh[0], 'x', sizeWh[1], 'raw size=', n.style?.size)
+          }
         }
 
         // Handle text wrapping if enabled (uses updated ctx.paperWidthChars)
@@ -239,8 +272,8 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
         if (n.style?.bold) chunks.push(bold(false))
         if (n.style?.underline) chunks.push(underline(false))
         if (n.style?.doubleStrike) chunks.push(doubleStrike(false))
-        if (n.style?.reverse) chunks.push(reverse(false))
-        if (n.style?.size && n.style.size !== 1) {
+        if (n.style?.reverse || n.style?.reverseColor) chunks.push(reverse(false))
+        if (!isNormalSize(n.style?.size)) {
           chunks.push(setCharSize(1, 1)) // Reset to normal size (1x1)
         }
         // Reset alignment to left (default)
@@ -356,9 +389,9 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
         }
 
         // Apply size if specified
-        if (effectiveStyle?.size) {
-          const size = Math.max(1, Math.min(8, effectiveStyle.size))
-          chunks.push(setCharSize(size, size))
+        const effectiveSizeWh = getSizeWh(effectiveStyle?.size)
+        if (effectiveSizeWh) {
+          chunks.push(setCharSize(effectiveSizeWh[0], effectiveSizeWh[1]))
         }
 
         // Apply formatting
@@ -390,7 +423,7 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
         // Reset formatting
         if (effectiveStyle?.bold) chunks.push(bold(false))
         if (effectiveStyle?.underline) chunks.push(underline(false))
-        if (effectiveStyle?.size && effectiveStyle.size !== 1) {
+        if (!isNormalSize(effectiveStyle?.size)) {
           chunks.push(setCharSize(1, 1))
         }
         if (effectiveStyle?.align && effectiveStyle.align !== 'left') {
@@ -505,14 +538,11 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
             ctx.paperWidthChars = paperToTextWidth(ctx.paperWidthMm, rowStyle.font)
             rowFontChanged = true
           }
-          if (rowStyle?.size) {
-            const size = Math.max(1, Math.min(8, rowStyle.size))
-            chunks.push(setCharSize(size, size))
-          }
           if (rowStyle?.bold) chunks.push(bold(true))
           if (rowStyle?.underline) chunks.push(underline(true))
 
-          // Check if any cell has strikethrough
+          const rowSizeWh = getSizeWh(rowStyle?.size)
+          if (rowSizeWh) chunks.push(setCharSize(rowSizeWh[0], rowSizeWh[1]))
           const hasStrikethrough = normalizedCells.some((cell) => cell.strikethrough)
 
           // If has strikethrough, render dash line first
@@ -597,7 +627,7 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
           // Reset row-level style
           if (rowStyle?.bold) chunks.push(bold(false))
           if (rowStyle?.underline) chunks.push(underline(false))
-          if (rowStyle?.size && rowStyle.size !== 1) {
+          if (!isNormalSize(rowStyle?.size)) {
             chunks.push(setCharSize(1, 1))
           }
           if (rowStyle?.align && rowStyle.align !== 'left') {
@@ -632,19 +662,18 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
             ctx.paperWidthChars = paperToTextWidth(ctx.paperWidthMm, n.headerStyle.font)
             headerFontChanged = true
           }
-          if (n.headerStyle?.size) {
-            const size = Math.max(1, Math.min(8, n.headerStyle.size))
-            chunks.push(setCharSize(size, size))
-          }
           if (n.headerStyle?.bold) chunks.push(bold(true))
           if (n.headerStyle?.underline) chunks.push(underline(true))
+
+          const headerSizeWh = getSizeWh(n.headerStyle?.size)
+          if (headerSizeWh) chunks.push(setCharSize(headerSizeWh[0], headerSizeWh[1]))
 
           renderRow(n.headers)
 
           // Reset header style
           if (n.headerStyle?.bold) chunks.push(bold(false))
           if (n.headerStyle?.underline) chunks.push(underline(false))
-          if (n.headerStyle?.size && n.headerStyle.size !== 1) {
+          if (!isNormalSize(n.headerStyle?.size)) {
             chunks.push(setCharSize(1, 1))
           }
           if (n.headerStyle?.align && n.headerStyle.align !== 'left') {
@@ -679,18 +708,17 @@ function compileEscpos(doc: Node[], ctx: CompileContext): Uint8Array {
             ctx.paperWidthChars = paperToTextWidth(ctx.paperWidthMm, n.cellStyle.font)
             cellFontChanged = true
           }
-          if (n.cellStyle?.size) {
-            const size = Math.max(1, Math.min(8, n.cellStyle.size))
-            chunks.push(setCharSize(size, size))
-          }
           if (n.cellStyle?.bold) chunks.push(bold(true))
           if (n.cellStyle?.underline) chunks.push(underline(true))
+
+          const cellSizeWh = getSizeWh(n.cellStyle?.size)
+          if (cellSizeWh) chunks.push(setCharSize(cellSizeWh[0], cellSizeWh[1]))
 
           renderRow(n.rows[i])
 
           if (n.cellStyle?.bold) chunks.push(bold(false))
           if (n.cellStyle?.underline) chunks.push(underline(false))
-          if (n.cellStyle?.size && n.cellStyle.size !== 1) {
+          if (!isNormalSize(n.cellStyle?.size)) {
             chunks.push(setCharSize(1, 1))
           }
           if (n.cellStyle?.align && n.cellStyle.align !== 'left') {
