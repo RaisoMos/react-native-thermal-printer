@@ -2,7 +2,8 @@ import { EmitterSubscription } from 'react-native';
 import { DiscoveryEventData, DiscoveryEventType, ScanResult } from './types';
 /**
  * Scan for Bluetooth devices (compatible with react-native-bluetooth-escpos-printer)
- * Just call native method and let native handle the events
+ * Starts native discovery and resolves once it actually has paired/found
+ * devices to report.
  */
 export declare function scanDevices(): Promise<ScanResult>;
 /**
